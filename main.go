@@ -7,6 +7,17 @@ import (
 	"strings"
 )
 
+type Store interface {
+	Get(key string) (string, bool)
+	Set(key string, value string)
+}
+
+type NopStore struct{}
+func (n NopStore) Set(key string, value string) {}
+func (n NopStore) Get(key string) (string, bool) {
+	return "", false
+}
+
 type Cache struct {
 	store map[string]string
 }

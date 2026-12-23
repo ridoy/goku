@@ -18,6 +18,35 @@ func (n NopStore) Get(key string) (string, bool) {
 	return "", false
 }
 
+var (
+	ErrUnknownCommand = errors.New("unknown command")
+	ErrBadArgs        = errors.New("wrong number of arguments")
+	ErrNotFound       = errors.New("key not found")
+)
+
+func execute(s Store, line string) (string, error) {
+	parts := strings.Fields(line)
+	switch parts[0] {
+	case "GET":
+		if len(parts) != 2 {
+			return "", fmt.Errorf("%w", ErrBadArgs)
+		}
+		val, ok := s.Get(parts[1])
+		if !ok {
+			return "", fmt.Errorf("%w: %q", ErrNotFound, parts[1])
+		}
+		return val, nil
+	case "SET":
+		if len(parts) != 3 {
+			return "", fmt.Errorf("%w", ErrBadArgs)
+		}
+		s.Set(parts[1], parts[2])
+		return "", nil
+	default:
+	}
+	return "", fmt.Errorf("%w: %q", ErrUnknownCommand, parts[0])
+}
+
 type Cache struct {
 	store map[string]string
 }
@@ -54,7 +83,7 @@ func countBytes(r io.Reader) (int, error) {
 		n, err := r.Read(buf)
 		total += n
 		if errors.Is(err, io.EOF) {
-			return total, nil
+		 	return total, nil
 		} else if err != nil {
 			return total, err
 		}
@@ -63,6 +92,7 @@ func countBytes(r io.Reader) (int, error) {
 }
 
 func main() {
+	/*
 	cache := NewCache()
 	cache.Set("foo", "abc")
 	foo, fooOK := cache.Get("foo")
@@ -78,5 +108,27 @@ func main() {
 
 	total, err := countBytes(strings.NewReader("SET foo bar"))
 	fmt.Println(total, err)
+	*/
 
+	cache := NewCache()
+	_, err := execute(cache, "SET foo bar")
+	if err != nil {
+		fmt.Println("SET foo bar error:", err)
+	} else {
+		fmt.Println("SET foo bar success")
+	}
+
+	val, err := execute(cache, "GET foo")
+	if err != nil {
+		fmt.Println("GET foo error:", err)
+	} else {
+		fmt.Println("GET foo success, value =", val)
+	}
+
+	_, err = execute(cache, "SET foo bar foo")
+	if err != nil {
+		fmt.Println("SET foo bar error:", err)
+	} else {
+		fmt.Println("SET foo bar success")
+	}
 }

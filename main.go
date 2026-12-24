@@ -151,5 +151,6 @@ func testExecute() {
 
 func main() {
 	newCache := NewCache()
+
 	raceDemo(newCache)
 }

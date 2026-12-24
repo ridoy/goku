@@ -18,3 +18,32 @@ func test() {
 		fmt.Println("PASS", got, "==", want)
 	}
 }
+
+func testExecute() {
+	cache := NewCache()
+	_, err := execute(cache, "SET foo bar")
+	if err != nil {
+		fmt.Println("SET foo bar error:", err)
+	} else {
+		fmt.Println("SET foo bar success")
+	}
+
+	val, err := execute(cache, "GET foo")
+	if err != nil {
+		fmt.Println("GET foo error:", err)
+	} else {
+		fmt.Println("GET foo success, value =", val)
+	}
+
+	_, err = execute(cache, "SET foo bar foo")
+	if err != nil {
+		fmt.Println("SET foo bar error:", err)
+	} else {
+		fmt.Println("SET foo bar success")
+	}
+
+	_, err = execute(cache, "")
+	fmt.Println("error:", err)
+	_, err = execute(cache, "   ")
+	fmt.Println("error:", err)
+}

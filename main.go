@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"strings"
 	"sync"
 )
@@ -120,37 +123,45 @@ func raceDemo(cache *Cache) {
 	fmt.Println(cache.Len())
 }
 
-func testExecute() {
-	cache := NewCache()
-	_, err := execute(cache, "SET foo bar")
-	if err != nil {
-		fmt.Println("SET foo bar error:", err)
-	} else {
-		fmt.Println("SET foo bar success")
+func handleConn(conn net.Conn, cache *Cache) {
+	defer conn.Close()
+	scanner := bufio.NewScanner(conn)
+	for scanner.Scan() {
+		line := scanner.Text()
+		val, err := execute(cache, line)
+		var response []byte
+		if err != nil {
+			log.Println("Error:", err)
+			response = []byte("ERR " + err.Error() + "\n")
+		} else {
+			response = []byte(val + "\n")
+		}
+		if _, err := conn.Write(response); err != nil {
+			log.Println("Error:", err)
+			return
+		}
 	}
-
-	val, err := execute(cache, "GET foo")
-	if err != nil {
-		fmt.Println("GET foo error:", err)
-	} else {
-		fmt.Println("GET foo success, value =", val)
+	if err := scanner.Err(); err != nil {
+		log.Println("Error:", err)
 	}
-
-	_, err = execute(cache, "SET foo bar foo")
-	if err != nil {
-		fmt.Println("SET foo bar error:", err)
-	} else {
-		fmt.Println("SET foo bar success")
-	}
-
-	_, err = execute(cache, "")
-	fmt.Println("error:", err)
-	_, err = execute(cache, "   ")
-	fmt.Println("error:", err)
 }
 
 func main() {
-	newCache := NewCache()
+	cache := NewCache()
+	listener, err := net.Listen("tcp", ":6380")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
 
-	raceDemo(newCache)
+	log.Println("listening on port 6380")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Error:", err)
+			continue
+		}
+		go handleConn(conn, cache)
+	}
 }

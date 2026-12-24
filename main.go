@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 )
 
 type Store interface {
@@ -13,6 +14,7 @@ type Store interface {
 }
 
 type NopStore struct{}
+
 func (n NopStore) Set(key string, value string) {}
 func (n NopStore) Get(key string) (string, bool) {
 	return "", false
@@ -26,10 +28,14 @@ var (
 
 func execute(s Store, line string) (string, error) {
 	parts := strings.Fields(line)
+	if len(parts) == 0 {
+		return "", ErrBadArgs
+	}
+
 	switch parts[0] {
 	case "GET":
 		if len(parts) != 2 {
-			return "", fmt.Errorf("%w", ErrBadArgs)
+			return "", ErrBadArgs
 		}
 		val, ok := s.Get(parts[1])
 		if !ok {
@@ -38,10 +44,10 @@ func execute(s Store, line string) (string, error) {
 		return val, nil
 	case "SET":
 		if len(parts) != 3 {
-			return "", fmt.Errorf("%w", ErrBadArgs)
+			return "", ErrBadArgs
 		}
 		s.Set(parts[1], parts[2])
-		return "", nil
+		return "OK", nil
 	default:
 	}
 	return "", fmt.Errorf("%w: %q", ErrUnknownCommand, parts[0])
@@ -49,22 +55,33 @@ func execute(s Store, line string) (string, error) {
 
 type Cache struct {
 	store map[string]string
+	mu    sync.RWMutex
 }
 
 func NewCache() *Cache {
 	return &Cache{store: map[string]string{}}
 }
 
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	val, ok := c.store[key]
+	return val, ok
+}
+
 func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.store == nil {
 		c.store = make(map[string]string)
 	}
 	c.store[key] = value
 }
 
-func (c *Cache) Get(key string) (string, bool) {
-	val, ok := c.store[key]
-	return val, ok
+func (c *Cache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.store)
 }
 
 func pop(s *[]int) (int, bool) {
@@ -83,33 +100,27 @@ func countBytes(r io.Reader) (int, error) {
 		n, err := r.Read(buf)
 		total += n
 		if errors.Is(err, io.EOF) {
-		 	return total, nil
+			return total, nil
 		} else if err != nil {
 			return total, err
 		}
 	}
-
 }
 
-func main() {
-	/*
-	cache := NewCache()
-	cache.Set("foo", "abc")
-	foo, fooOK := cache.Get("foo")
-	fmt.Println(foo)
-	_, barOK := cache.Get("bar")
-	fmt.Println(fooOK, barOK)
-	emptySlice := make([]int, 0, 10)
-	sliceWithAFew := []int{1, 2, 3}
-	popEmpty, popEmptyOK := pop(&emptySlice)
-	popFew, popFewOK := pop(&sliceWithAFew)
-	fmt.Println(popEmpty, popEmptyOK, popFew, popFewOK)
-	fmt.Println(sliceWithAFew)
+func raceDemo(cache *Cache) {
+	var wg sync.WaitGroup
+	for i := 0; i < 1000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cache.Set(fmt.Sprint(i), "x")
+		}()
+	}
+	wg.Wait()
+	fmt.Println(cache.Len())
+}
 
-	total, err := countBytes(strings.NewReader("SET foo bar"))
-	fmt.Println(total, err)
-	*/
-
+func testExecute() {
 	cache := NewCache()
 	_, err := execute(cache, "SET foo bar")
 	if err != nil {
@@ -131,4 +142,14 @@ func main() {
 	} else {
 		fmt.Println("SET foo bar success")
 	}
+
+	_, err = execute(cache, "")
+	fmt.Println("error:", err)
+	_, err = execute(cache, "   ")
+	fmt.Println("error:", err)
+}
+
+func main() {
+	newCache := NewCache()
+	raceDemo(newCache)
 }

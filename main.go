@@ -44,13 +44,13 @@ func execute(s Store, args []string) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("%w: %q", ErrNotFound, args[1])
 		}
-		return val, nil
+		return fmt.Sprintf("$%d\r\n%s\r\n", len(val), val), nil
 	case "SET":
 		if len(args) != 3 {
 			return "", ErrBadArgs
 		}
 		s.Set(args[1], args[2])
-		return "OK", nil
+		return "+OK\r\n", nil
 	default:
 	}
 	return "", fmt.Errorf("%w: %q", ErrUnknownCommand, args[0])
@@ -74,28 +74,31 @@ func handleConn(conn net.Conn, cache *Cache) {
 	defer conn.Close()
 	log.Println("Connection opened.")
 	reader := bufio.NewReader(conn)
+	maxBulkLen := 1024 * 1024 // 1 MB
 	for {
-		args, err := readCommand(reader)
-		log.Println(args)
+		args, err := readCommand(reader, maxBulkLen)
 		var response []byte
-		if err != nil {
+		if errors.Is(err, io.EOF) {
+			return
+		} else if errors.Is(err, io.ErrUnexpectedEOF) {
+			log.Printf("connection terminated, unexpected EOF")
+			return
+		} else if err != nil {
 			response = []byte("-ERR Protocol error: " + err.Error() + "\r\n")
-		} else {
-			val, err := execute(cache, args)
-			if err != nil {
+			if _, err := conn.Write(response); err != nil {
 				log.Println("Error:", err)
-				if errors.Is(err, ErrNotFound) {
-					response = []byte("$-1\r\n")
-				} else {
-					response = []byte("-ERR " + err.Error() + "\r\n")
-				}
-			} else {
-				if args[0] == "SET" {
-					response = []byte("+" + val + "\r\n")
-				} else if args[0] == "GET" {
-					response = []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(val), val))
-				}
+				return
 			}
+			return
+		}
+
+		val, err := execute(cache, args)
+		if errors.Is(err, ErrNotFound) {
+			response = []byte("$-1\r\n")
+		} else if err != nil {
+			response = []byte("-ERR " + err.Error() + "\r\n")
+		} else {
+			response = []byte(val)
 		}
 		if _, err := conn.Write(response); err != nil {
 			log.Println("Error:", err)
@@ -104,13 +107,13 @@ func handleConn(conn net.Conn, cache *Cache) {
 	}
 }
 
-func readCommand(r *bufio.Reader) ([]string, error) {
+func readCommand(r *bufio.Reader, maxBulkLen int) ([]string, error) {
 	numArgsStr, err := r.ReadString('\n')
-	log.Println(numArgsStr)
-	if err != nil {
+	if errors.Is(err, io.EOF) {
+		return nil, io.EOF
+	} else if err != nil {
 		return nil, ErrMalformedInput
 	}
-	log.Println(numArgsStr)
 	if numArgsStr[0] != '*' || numArgsStr[len(numArgsStr)-2:] != "\r\n" {
 		return nil, errors.New("command did not start with *")
 	}
@@ -118,11 +121,16 @@ func readCommand(r *bufio.Reader) ([]string, error) {
 	if err != nil {
 		return nil, errors.New("could not read arg count")
 	}
+	if numArgs < 1 || numArgs > 1024 {
+		return nil, ErrMalformedInput
+	}
 
 	args := make([]string, 0, numArgs)
 	for range numArgs {
 		argLenStr, err := r.ReadString('\n')
-		if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, io.ErrUnexpectedEOF
+		} else if err != nil {
 			return nil, errors.New("could not read arg length")
 		}
 		if argLenStr[0] != '$' || argLenStr[len(argLenStr)-2:] != "\r\n" {
@@ -132,13 +140,15 @@ func readCommand(r *bufio.Reader) ([]string, error) {
 		if err != nil {
 			return nil, ErrMalformedInput
 		}
-		if numBytes < 1 || numBytes > 1024 {
+		if numBytes < 0 || numBytes > maxBulkLen {
 			return nil, ErrMalformedInput
 		}
 
 		buf := make([]byte, numBytes+2)
 		bytesRead, err := io.ReadFull(r, buf)
-		if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return nil, io.ErrUnexpectedEOF
+		} else if err != nil {
 			return nil, ErrMalformedInput
 		}
 		if bytesRead != numBytes+2 {
@@ -153,8 +163,6 @@ func readCommand(r *bufio.Reader) ([]string, error) {
 }
 
 func main() {
-	//input := "*3\r\n$3\r\nSET\r\n$8\r\ngreeting\r\n$11\r\nhello\nworld\r\n"
-
 	cache := NewCache()
 	listener, err := net.Listen("tcp", ":6380")
 	if err != nil {

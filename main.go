@@ -108,42 +108,17 @@ func handleConn(conn net.Conn, cache *Cache) {
 }
 
 func readCommand(r *bufio.Reader, maxBulkLen int) ([]string, error) {
-	numArgsStr, err := r.ReadString('\n')
-	if errors.Is(err, io.EOF) {
-		return nil, io.EOF
-	} else if err != nil {
-		return nil, ErrMalformedInput
-	}
-	if numArgsStr[0] != '*' || numArgsStr[len(numArgsStr)-2:] != "\r\n" {
-		return nil, errors.New("command did not start with *")
-	}
-	numArgs, err := strconv.Atoi(numArgsStr[1 : len(numArgsStr)-2])
+	numArgs, err := readLength(r, '*', 1, 1024)
 	if err != nil {
-		return nil, errors.New("could not read arg count")
-	}
-	if numArgs < 1 || numArgs > 1024 {
-		return nil, ErrMalformedInput
+		return nil, err
 	}
 
 	args := make([]string, 0, numArgs)
 	for range numArgs {
-		argLenStr, err := r.ReadString('\n')
-		if errors.Is(err, io.EOF) {
-			return nil, io.ErrUnexpectedEOF
-		} else if err != nil {
-			return nil, errors.New("could not read arg length")
-		}
-		if argLenStr[0] != '$' || argLenStr[len(argLenStr)-2:] != "\r\n" {
-			return nil, ErrMalformedInput
-		}
-		numBytes, err := strconv.Atoi(argLenStr[1 : len(argLenStr)-2])
+		numBytes, err := readLength(r, '$', 0, 1024)
 		if err != nil {
-			return nil, ErrMalformedInput
+			return nil, err
 		}
-		if numBytes < 0 || numBytes > maxBulkLen {
-			return nil, ErrMalformedInput
-		}
-
 		buf := make([]byte, numBytes+2)
 		bytesRead, err := io.ReadFull(r, buf)
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
@@ -160,6 +135,33 @@ func readCommand(r *bufio.Reader, maxBulkLen int) ([]string, error) {
 		args = append(args, string(buf[:len(buf)-2]))
 	}
 	return args, nil
+}
+
+func readLength(r *bufio.Reader, prefix byte, lo, hi int) (int, error) {
+	str, err := r.ReadString('\n')
+	if errors.Is(err, io.EOF) {
+		if prefix == '*' {
+			return 0, io.EOF
+		} else {
+			return 0, io.ErrUnexpectedEOF
+		}
+	} else if err != nil {
+		return 0, ErrMalformedInput
+	}
+	if str[0] != prefix {
+		return 0, ErrMalformedInput
+	}
+	if str[len(str)-2:] != "\r\n" {
+		return 0, ErrMalformedInput
+	}
+	length, err := strconv.Atoi(str[1 : len(str)-2])
+	if err != nil {
+		return 0, errors.New("could not read arg count")
+	}
+	if length < lo || length > hi {
+		return 0, ErrMalformedInput
+	}
+	return length, nil
 }
 
 func main() {

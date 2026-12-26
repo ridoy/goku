@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -31,8 +30,7 @@ var (
 	ErrMalformedInput = errors.New("malformed input")
 )
 
-func execute(s Store, line string) (string, error) {
-	args := strings.Fields(line)
+func execute(s Store, args []string) (string, error) {
 	if len(args) == 0 {
 		return "", ErrBadArgs
 	}
@@ -74,46 +72,58 @@ func raceDemo(cache *Cache) {
 // Handler for single connection
 func handleConn(conn net.Conn, cache *Cache) {
 	defer conn.Close()
-	scanner := bufio.NewScanner(conn)
-	for scanner.Scan() {
-		line := scanner.Text()
-		val, err := execute(cache, line)
+	log.Println("Connection opened.")
+	reader := bufio.NewReader(conn)
+	for {
+		args, err := readCommand(reader)
+		log.Println(args)
 		var response []byte
 		if err != nil {
-			log.Println("Error:", err)
-			response = []byte("ERR " + err.Error() + "\n")
+			response = []byte("-ERR Protocol error: " + err.Error() + "\r\n")
 		} else {
-			response = []byte(val + "\n")
+			val, err := execute(cache, args)
+			if err != nil {
+				log.Println("Error:", err)
+				if errors.Is(err, ErrNotFound) {
+					response = []byte("$-1\r\n")
+				} else {
+					response = []byte("-ERR " + err.Error() + "\r\n")
+				}
+			} else {
+				if args[0] == "SET" {
+					response = []byte("+" + val + "\r\n")
+				} else if args[0] == "GET" {
+					response = []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(val), val))
+				}
+			}
 		}
 		if _, err := conn.Write(response); err != nil {
 			log.Println("Error:", err)
 			return
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		log.Println("Error:", err)
-	}
 }
 
 func readCommand(r *bufio.Reader) ([]string, error) {
 	numArgsStr, err := r.ReadString('\n')
+	log.Println(numArgsStr)
 	if err != nil {
 		return nil, ErrMalformedInput
 	}
+	log.Println(numArgsStr)
 	if numArgsStr[0] != '*' || numArgsStr[len(numArgsStr)-2:] != "\r\n" {
-		return nil, ErrMalformedInput
+		return nil, errors.New("command did not start with *")
 	}
 	numArgs, err := strconv.Atoi(numArgsStr[1 : len(numArgsStr)-2])
 	if err != nil {
-		return nil, ErrMalformedInput
+		return nil, errors.New("could not read arg count")
 	}
-	fmt.Println(numArgsStr, numArgs)
 
-	args := make([]string, numArgs)
+	args := make([]string, 0, numArgs)
 	for range numArgs {
 		argLenStr, err := r.ReadString('\n')
 		if err != nil {
-			return nil, ErrMalformedInput
+			return nil, errors.New("could not read arg length")
 		}
 		if argLenStr[0] != '$' || argLenStr[len(argLenStr)-2:] != "\r\n" {
 			return nil, ErrMalformedInput
@@ -122,7 +132,9 @@ func readCommand(r *bufio.Reader) ([]string, error) {
 		if err != nil {
 			return nil, ErrMalformedInput
 		}
-		fmt.Println(argLenStr, numBytes)
+		if numBytes < 1 || numBytes > 1024 {
+			return nil, ErrMalformedInput
+		}
 
 		buf := make([]byte, numBytes+2)
 		bytesRead, err := io.ReadFull(r, buf)
@@ -135,19 +147,13 @@ func readCommand(r *bufio.Reader) ([]string, error) {
 		if string(buf[len(buf)-2:]) != "\r\n" {
 			return nil, ErrMalformedInput
 		}
-		fmt.Println(buf)
 		args = append(args, string(buf[:len(buf)-2]))
-		fmt.Println(args)
 	}
 	return args, nil
 }
 
 func main() {
-	input := "*3\r\n$3\r\nSET\r\n$8\r\ngreeting\r\n$11\r\nhello\nworld\r\n"
-	reader := bufio.NewReader(strings.NewReader(input))
-	args, err := readCommand(reader)
-	fmt.Println(args, err)
-	log.Println("hello")
+	//input := "*3\r\n$3\r\nSET\r\n$8\r\ngreeting\r\n$11\r\nhello\nworld\r\n"
 
 	cache := NewCache()
 	listener, err := net.Listen("tcp", ":6380")

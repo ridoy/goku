@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -26,33 +28,34 @@ var (
 	ErrUnknownCommand = errors.New("unknown command")
 	ErrBadArgs        = errors.New("wrong number of arguments")
 	ErrNotFound       = errors.New("key not found")
+	ErrMalformedInput = errors.New("malformed input")
 )
 
 func execute(s Store, line string) (string, error) {
-	parts := strings.Fields(line)
-	if len(parts) == 0 {
+	args := strings.Fields(line)
+	if len(args) == 0 {
 		return "", ErrBadArgs
 	}
 
-	switch parts[0] {
+	switch args[0] {
 	case "GET":
-		if len(parts) != 2 {
+		if len(args) != 2 {
 			return "", ErrBadArgs
 		}
-		val, ok := s.Get(parts[1])
+		val, ok := s.Get(args[1])
 		if !ok {
-			return "", fmt.Errorf("%w: %q", ErrNotFound, parts[1])
+			return "", fmt.Errorf("%w: %q", ErrNotFound, args[1])
 		}
 		return val, nil
 	case "SET":
-		if len(parts) != 3 {
+		if len(args) != 3 {
 			return "", ErrBadArgs
 		}
-		s.Set(parts[1], parts[2])
+		s.Set(args[1], args[2])
 		return "OK", nil
 	default:
 	}
-	return "", fmt.Errorf("%w: %q", ErrUnknownCommand, parts[0])
+	return "", fmt.Errorf("%w: %q", ErrUnknownCommand, args[0])
 }
 
 func raceDemo(cache *Cache) {
@@ -68,6 +71,7 @@ func raceDemo(cache *Cache) {
 	fmt.Println(cache.Len())
 }
 
+// Handler for single connection
 func handleConn(conn net.Conn, cache *Cache) {
 	defer conn.Close()
 	scanner := bufio.NewScanner(conn)
@@ -91,7 +95,60 @@ func handleConn(conn net.Conn, cache *Cache) {
 	}
 }
 
+func readCommand(r *bufio.Reader) ([]string, error) {
+	numArgsStr, err := r.ReadString('\n')
+	if err != nil {
+		return nil, ErrMalformedInput
+	}
+	if numArgsStr[0] != '*' || numArgsStr[len(numArgsStr)-2:] != "\r\n" {
+		return nil, ErrMalformedInput
+	}
+	numArgs, err := strconv.Atoi(numArgsStr[1 : len(numArgsStr)-2])
+	if err != nil {
+		return nil, ErrMalformedInput
+	}
+	fmt.Println(numArgsStr, numArgs)
+
+	args := make([]string, numArgs)
+	for range numArgs {
+		argLenStr, err := r.ReadString('\n')
+		if err != nil {
+			return nil, ErrMalformedInput
+		}
+		if argLenStr[0] != '$' || argLenStr[len(argLenStr)-2:] != "\r\n" {
+			return nil, ErrMalformedInput
+		}
+		numBytes, err := strconv.Atoi(argLenStr[1 : len(argLenStr)-2])
+		if err != nil {
+			return nil, ErrMalformedInput
+		}
+		fmt.Println(argLenStr, numBytes)
+
+		buf := make([]byte, numBytes+2)
+		bytesRead, err := io.ReadFull(r, buf)
+		if err != nil {
+			return nil, ErrMalformedInput
+		}
+		if bytesRead != numBytes+2 {
+			return nil, ErrMalformedInput
+		}
+		if string(buf[len(buf)-2:]) != "\r\n" {
+			return nil, ErrMalformedInput
+		}
+		fmt.Println(buf)
+		args = append(args, string(buf[:len(buf)-2]))
+		fmt.Println(args)
+	}
+	return args, nil
+}
+
 func main() {
+	input := "*3\r\n$3\r\nSET\r\n$8\r\ngreeting\r\n$11\r\nhello\nworld\r\n"
+	reader := bufio.NewReader(strings.NewReader(input))
+	args, err := readCommand(reader)
+	fmt.Println(args, err)
+	log.Println("hello")
+
 	cache := NewCache()
 	listener, err := net.Listen("tcp", ":6380")
 	if err != nil {

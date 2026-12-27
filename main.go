@@ -11,18 +11,6 @@ import (
 	"sync"
 )
 
-type Store interface {
-	Get(key string) (string, bool)
-	Set(key string, value string)
-}
-
-type NopStore struct{}
-
-func (n NopStore) Set(key string, value string) {}
-func (n NopStore) Get(key string) (string, bool) {
-	return "", false
-}
-
 var (
 	ErrUnknownCommand = errors.New("unknown command")
 	ErrBadArgs        = errors.New("wrong number of arguments")
@@ -70,7 +58,7 @@ func raceDemo(cache *Cache) {
 }
 
 // Handler for single connection
-func handleConn(conn net.Conn, cache *Cache) {
+func handleConn(conn net.Conn, cache Store) {
 	defer conn.Close()
 	log.Println("Connection opened.")
 	reader := bufio.NewReader(conn)
@@ -165,8 +153,9 @@ func readLength(r *bufio.Reader, prefix byte, lo, hi int) (int, error) {
 }
 
 func main() {
-	cache := NewCache()
+	cache := NewShardedCache(100000)
 	listener, err := net.Listen("tcp", ":6380")
+
 	if err != nil {
 		log.Fatal(err)
 	}

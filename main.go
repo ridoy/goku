@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"strconv"
-	"sync"
 )
 
 var (
@@ -42,19 +41,6 @@ func execute(s Store, args []string) (string, error) {
 	default:
 	}
 	return "", fmt.Errorf("%w: %q", ErrUnknownCommand, args[0])
-}
-
-func raceDemo(cache *Cache) {
-	var wg sync.WaitGroup
-	for i := 0; i < 1000; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cache.Set(fmt.Sprint(i), "x")
-		}()
-	}
-	wg.Wait()
-	fmt.Println(cache.Len())
 }
 
 // Handler for single connection
@@ -103,7 +89,7 @@ func readCommand(r *bufio.Reader, maxBulkLen int) ([]string, error) {
 
 	args := make([]string, 0, numArgs)
 	for range numArgs {
-		numBytes, err := readLength(r, '$', 0, 1024)
+		numBytes, err := readLength(r, '$', 0, maxBulkLen)
 		if err != nil {
 			return nil, err
 		}

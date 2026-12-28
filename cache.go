@@ -152,13 +152,16 @@ func (s *LRUShard) Set(key, value string, ttl time.Duration) {
 const numShards = 16
 
 type ShardedCache struct {
-	shards [numShards]*LRUShard
+	shards   [numShards]*LRUShard
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 func NewShardedCache(capacity int) *ShardedCache {
-	c := &ShardedCache{}
+	c := &ShardedCache{stop: make(chan struct{})}
 	for i := range c.shards {
 		c.shards[i] = newLRUShard(capacity / numShards)
+		go c.shards[i].reap(c.stop)
 	}
 	return c
 }
@@ -175,4 +178,9 @@ func (c *ShardedCache) Get(key string) (string, bool) {
 
 func (c *ShardedCache) Set(key, value string, ttl time.Duration) {
 	c.shardFor(key).Set(key, value, ttl)
+}
+
+func (c *ShardedCache) Close() {
+	// stop all reapers
+	c.stopOnce.Do(func() { close(c.stop) })
 }

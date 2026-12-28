@@ -36,7 +36,7 @@ func execute(s Store, args []string) (string, error) {
 		if len(args) != 3 {
 			return "", ErrBadArgs
 		}
-		s.Set(args[1], args[2])
+		s.Set(args[1], args[2], 0)
 		return "+OK\r\n", nil
 	default:
 	}

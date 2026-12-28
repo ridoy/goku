@@ -5,16 +5,17 @@ import (
 	//	"fmt"
 	"hash/fnv"
 	"sync"
+	"time"
 )
 
 type Store interface {
 	Get(key string) (string, bool)
-	Set(key string, value string)
+	Set(key string, value string, ttl time.Duration)
 }
 
 type NopStore struct{}
 
-func (n NopStore) Set(key string, value string) {}
+func (n NopStore) Set(key string, value string, ttl time.Duration) {}
 func (n NopStore) Get(key string) (string, bool) {
 	return "", false
 }
@@ -35,7 +36,8 @@ func (c *Cache) Get(key string) (string, bool) {
 	return val, ok
 }
 
-func (c *Cache) Set(key, value string) {
+func (c *Cache) Set(key, value string, ttl time.Duration) {
+	// ttl is ignored, since Cache is no longer used
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.store == nil {
@@ -52,6 +54,7 @@ func (c *Cache) Len() int {
 
 type Entry struct {
 	key, value string
+	expiresAt  time.Time
 }
 
 type LRUShard struct {
@@ -65,6 +68,12 @@ func newLRUShard(capacity int) *LRUShard {
 	return &LRUShard{capacity: capacity}
 }
 
+func (s *LRUShard) Evict(key string) {
+	e := s.items[key]
+	s.order.Remove(e)
+	delete(s.items, key)
+}
+
 func (s *LRUShard) Get(key string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -72,12 +81,16 @@ func (s *LRUShard) Get(key string) (string, bool) {
 	if ok {
 		s.order.MoveToFront(listElement)
 		entry := listElement.Value.(*Entry)
+		if !entry.expiresAt.IsZero() && entry.expiresAt.Before(time.Now()) {
+			s.Evict(key)
+			return "", false
+		}
 		return entry.value, true
 	}
 	return "", false
 }
 
-func (s *LRUShard) Set(key, value string) {
+func (s *LRUShard) Set(key, value string, ttl time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.order == nil {
@@ -86,12 +99,17 @@ func (s *LRUShard) Set(key, value string) {
 	if s.items == nil {
 		s.items = make(map[string]*list.Element)
 	}
+	expiresAt := time.Time{}
+	if ttl != 0 {
+		expiresAt = time.Now().Add(ttl)
+	}
 	if s.items[key] != nil { // updating existing entry
 		e := s.items[key]
 		e.Value.(*Entry).value = value
+		e.Value.(*Entry).expiresAt = expiresAt
 		s.order.MoveToFront(e)
 	} else { // brand new entry
-		e := s.order.PushFront(&Entry{key: key, value: value})
+		e := s.order.PushFront(&Entry{key: key, value: value, expiresAt: expiresAt})
 		s.items[key] = e
 		if s.order.Len() > s.capacity {
 			// evict LRU
@@ -127,6 +145,6 @@ func (c *ShardedCache) Get(key string) (string, bool) {
 	return c.shardFor(key).Get(key)
 }
 
-func (c *ShardedCache) Set(key, value string) {
-	c.shardFor(key).Set(key, value)
+func (c *ShardedCache) Set(key, value string, ttl time.Duration) {
+	c.shardFor(key).Set(key, value, ttl)
 }

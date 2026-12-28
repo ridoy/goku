@@ -57,6 +57,10 @@ type Entry struct {
 	expiresAt  time.Time
 }
 
+func (e *Entry) expired(now time.Time) bool {
+	return !e.expiresAt.IsZero() && e.expiresAt.Before(now)
+}
+
 type LRUShard struct {
 	mu       sync.Mutex
 	items    map[string]*list.Element
@@ -68,10 +72,34 @@ func newLRUShard(capacity int) *LRUShard {
 	return &LRUShard{capacity: capacity}
 }
 
-func (s *LRUShard) Evict(key string) {
+func (s *LRUShard) evict(key string) {
 	e := s.items[key]
 	s.order.Remove(e)
 	delete(s.items, key)
+}
+
+func (s *LRUShard) removeExpired() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, e := range s.items {
+		entry := e.Value.(*Entry)
+		if entry.expired(time.Now()) {
+			s.evict(key)
+		}
+	}
+}
+
+func (s *LRUShard) reap(stop chan struct{}) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			s.removeExpired()
+		case <-stop:
+			return
+		}
+	}
 }
 
 func (s *LRUShard) Get(key string) (string, bool) {
@@ -81,8 +109,8 @@ func (s *LRUShard) Get(key string) (string, bool) {
 	if ok {
 		s.order.MoveToFront(listElement)
 		entry := listElement.Value.(*Entry)
-		if !entry.expiresAt.IsZero() && entry.expiresAt.Before(time.Now()) {
-			s.Evict(key)
+		if entry.expired(time.Now()) {
+			s.evict(key)
 			return "", false
 		}
 		return entry.value, true

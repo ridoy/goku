@@ -2,14 +2,18 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math"
 	"net"
+	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,11 +68,15 @@ func execute(s Store, args []string) (string, error) {
 }
 
 // Handler for single connection
-func handleConn(conn net.Conn, cache Store) {
+func handleConn(ctx context.Context, conn net.Conn, cache Store) {
 	defer conn.Close()
 	log.Println("Connection opened.")
 	reader := bufio.NewReader(conn)
 	maxBulkLen := 1024 * 1024 // 1 MB
+	stop := context.AfterFunc(ctx, func() {
+		conn.SetReadDeadline(time.Now())
+	})
+	defer stop()
 	for {
 		args, err := readCommand(reader, maxBulkLen)
 		var response []byte
@@ -98,6 +106,9 @@ func handleConn(conn net.Conn, cache Store) {
 			log.Println("Error:", err)
 			return
 		}
+		if ctx.Err() != nil { // server is trying to shutdown
+			return
+		}
 	}
 }
 
@@ -115,7 +126,7 @@ func readCommand(r *bufio.Reader, maxBulkLen int) ([]string, error) {
 		}
 		buf := make([]byte, numBytes+2)
 		bytesRead, err := io.ReadFull(r, buf)
-		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) {
 			return nil, io.ErrUnexpectedEOF
 		} else if err != nil {
 			return nil, ErrMalformedInput
@@ -133,7 +144,7 @@ func readCommand(r *bufio.Reader, maxBulkLen int) ([]string, error) {
 
 func readLength(r *bufio.Reader, prefix byte, lo, hi int) (int, error) {
 	str, err := r.ReadString('\n')
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) {
 		if prefix == '*' {
 			return 0, io.EOF
 		} else {
@@ -161,20 +172,37 @@ func readLength(r *bufio.Reader, prefix byte, lo, hi int) (int, error) {
 func main() {
 	cache := NewShardedCache(100000)
 	listener, err := net.Listen("tcp", ":6380")
-
 	if err != nil {
 		log.Fatal(err)
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
 	defer listener.Close()
+
+	go func() {
+		<-ctx.Done()
+		cancel()
+		listener.Close()
+	}()
 
 	log.Println("listening on port 6380")
 
+	var wg sync.WaitGroup
 	for {
 		conn, err := listener.Accept()
-		if err != nil {
-			log.Println("Error:", err)
+		if errors.Is(err, net.ErrClosed) {
+			log.Println("no longer accepting new connections")
+			break
+		} else if err != nil {
+			log.Println("error:", err)
 			continue
 		}
-		go handleConn(conn, cache)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			handleConn(ctx, conn, cache)
+		}()
 	}
+	wg.Wait()
+	cache.Close()
 }

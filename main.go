@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"strconv"
+	"strings"
+	"time"
 )
 
 var (
@@ -15,7 +18,10 @@ var (
 	ErrBadArgs        = errors.New("wrong number of arguments")
 	ErrNotFound       = errors.New("key not found")
 	ErrMalformedInput = errors.New("malformed input")
+	ErrInvalidExpiry  = errors.New("invalid expire time in 'set' command")
 )
+
+var maxSeconds = math.MaxInt64 / int64(time.Second)
 
 func execute(s Store, args []string) (string, error) {
 	if len(args) == 0 {
@@ -33,10 +39,24 @@ func execute(s Store, args []string) (string, error) {
 		}
 		return fmt.Sprintf("$%d\r\n%s\r\n", len(val), val), nil
 	case "SET":
-		if len(args) != 3 {
+		if len(args) == 3 {
+			s.Set(args[1], args[2], 0)
+		} else if len(args) == 5 {
+			if !strings.EqualFold(args[3], "EX") {
+				return "", ErrBadArgs
+			}
+			n, err := strconv.Atoi(args[4])
+			if err != nil {
+				return "", ErrInvalidExpiry
+			}
+			if n <= 0 || int64(n) > maxSeconds {
+				return "", ErrInvalidExpiry
+			}
+			ttl := time.Duration(n) * time.Second
+			s.Set(args[1], args[2], ttl)
+		} else {
 			return "", ErrBadArgs
 		}
-		s.Set(args[1], args[2], 0)
 		return "+OK\r\n", nil
 	default:
 	}
